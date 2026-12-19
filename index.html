@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cart wiring</title>
+<style>
+  :root { --ink:#1d2328; --dim:#59636b; --line:#d5dade; --bg:#f4f6f7; --warn:#a32014; color-scheme:light; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,sans-serif; }
+  main { max-width:1660px; margin:auto; padding:24px 20px 48px; }
+  h1 { font-size:1.7rem; margin:0 0 4px; } h2 { font-size:1.2rem; margin:32px 0 8px; }
+  p { margin:0 0 12px; max-width:75ch; }
+  .warn { border:1px solid #e2aaa4; background:#fdf1ef; border-radius:8px; padding:12px 16px 12px 34px; margin:16px 0; }
+  .warn strong { color:var(--warn); }
+  .filters { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0 10px; }
+  button { font:inherit; padding:8px 14px; border:1px solid #b9c1c7; border-radius:8px; background:#fff; color:var(--ink); cursor:pointer; }
+  button[aria-pressed=true] { background:var(--ink); color:#fff; border-color:var(--ink); }
+  button:focus-visible, tr:focus-visible, input:focus-visible { outline:3px solid #2b7de0; outline-offset:2px; }
+  #readout { min-height:1.6em; font-weight:600; margin:0 0 8px; }
+  #scroll { overflow-x:auto; background:#fff; border:1px solid var(--line); border-radius:10px; }
+  #sizer { position:relative; overflow:hidden; }
+  #stage { position:absolute; left:0; top:0; width:1660px; height:1000px; transform-origin:0 0; }
+  #stage svg.layer { position:absolute; inset:0; width:1660px; height:1000px; }
+  .part { position:absolute; transform-origin:0 0; line-height:0; }
+  #wires { pointer-events:none; }
+  .hit { pointer-events:stroke; cursor:pointer; }
+  .wire, .dot { transition:opacity .15s; }
+  .off { opacity:.08; }
+  text { font-family:system-ui,sans-serif; fill:var(--ink); }
+  .t { font-size:20px; font-weight:700; } .s { font-size:15px; fill:var(--dim); } .p { font-size:14px; font-weight:600; }
+  .w { fill:#fff; }
+  .tablewrap { overflow-x:auto; }
+  table { border-collapse:collapse; width:100%; background:#fff; border:1px solid var(--line); }
+  th,td { text-align:left; padding:9px 12px; border-bottom:1px solid var(--line); }
+  th { font-size:.9rem; color:var(--dim); }
+  tbody tr { cursor:pointer; } tbody tr:hover, tbody tr.on { background:#e8f1fb; }
+  tr.done td:not(:first-child) { text-decoration:line-through; color:var(--dim); }
+  input { width:20px; height:20px; }
+  .sw { display:inline-block; width:26px; height:6px; border-radius:3px; margin-right:8px; vertical-align:middle; }
+  @media (prefers-reduced-motion:reduce) { .wire,.dot { transition:none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Cart wiring</h1>
+  <p>ESP32, L298N, two JGY-370 motors with encoders, and an MPU-6050 gyro, all powered by 8 AA batteries. Hover or tap a wire to see where it goes.</p>
+  <p><a href="https://github.com/kev-269/troitsky-cart">View this project on GitHub</a></p>
+  <ul class="warn">
+    <li><strong>Batteries out</strong> until every wire is checked.</li>
+    <li><strong>Before plugging in USB,</strong> unplug the wire from the L298N 5V terminal.</li>
+    <li><strong>Never put 12V</strong> on the ESP32, the gyro or an encoder pin.</li>
+    <li><strong>Go by the printed labels.</strong> Pin order and wire colors on your parts can differ from this drawing.</li>
+  </ul>
+  <div class="filters" role="group" aria-label="Show wires"></div>
+  <p id="readout" aria-live="polite">Showing all wires</p>
+  <div id="scroll"><div id="sizer"><div id="stage">
+    <svg class="layer" id="parts" viewBox="0 0 1660 1000" aria-hidden="true"></svg>
+    <div class="part" id="espBox" style="left:1040px;top:250px;transform:scale(2.4)"><wokwi-esp32-devkit-v1></wokwi-esp32-devkit-v1></div>
+    <div class="part" id="mpuBox" style="left:1400px;top:480px;transform:scale(2)"><wokwi-mpu6050></wokwi-mpu6050></div>
+    <svg class="layer" id="wires" viewBox="0 0 1660 1000" role="img" aria-label="Wiring diagram. Every connection is listed in the table below."></svg>
+  </div></div></div>
+
+  <h2>Wire it in this order</h2>
+  <p>Tick each wire as you go. Your progress is saved in this browser.</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Done</th><th>From</th><th>To</th><th>What it does</th><th>Wire</th></tr></thead>
+    <tbody></tbody>
+  </table></div>
+  <button id="reset" style="margin-top:12px">Clear ticks</button>
+</main>
+<script src="lib/d3.min.js"></script>
+<script src="lib/wokwi-elements.bundle.min.js"></script>
+<script>
+const C = { v12:'#d62718', gnd:'#22272b', v5:'#e07b00', v33:'#c2329b', motor:'#8a5a2b', ctl:'#1668c7', enc:'#16834a', gyro:'#7443c4' };
+const GROUPS = { all:'All wires', power:'Power', motor:'Motors', ctl:'Motor control', enc:'Encoders', gyro:'Gyro' };
+const RAIL = { GND:860, V33:900, V5:940 };
+
+// Pin positions come from the Wokwi parts themselves
+const at = (sel, x, y, k) => Object.fromEntries(document.querySelector(sel).pinInfo.map(p => [p.name, [x + p.x*k, y + p.y*k]]));
+const E = at('wokwi-esp32-devkit-v1', 1040, 250, 2.4);
+const G = at('wokwi-mpu6050', 1400, 480, 2);
+
+// Route helpers: leave a pin sideways (lane x) or vertically (lane y)
+const side = (a, x, b) => [a, [x, a[1]], [x, b[1]], b];
+const toRail = (a, x, r) => [a, [x, a[1]], [x, RAIL[r]]];
+const under = (a, y, x, b) => [a, [a[0], y], [x, y], [x, b[1]], b];
+const drop = (x, y, r) => [[x, y], [x, RAIL[r]]];
+
+const thin = 'Jumper', thick = '20-22 AWG';
+const W = [
+  // from, to, purpose, group, color, gauge, points, junction at a rail
+  ['L298N GND', 'GND row', 'Shared ground', 'power', 'gnd', thin, drop(535,660,'GND'), 1],
+  ['ESP32 GND', 'GND row', 'Shared ground', 'power', 'gnd', thin, toRail(E['GND.2'],990,'GND'), 1],
+  ['ESP32 3V3', '3.3V row', 'Feeds the encoders', 'power', 'v33', thin, toRail(E['3V3'],1310,'V33'), 1],
+  ['L298N IN1', 'ESP32 GPIO 25', 'Right motor', 'ctl', 'ctl', thin, under([630,660],720,890,E.D25)],
+  ['L298N IN2', 'ESP32 GPIO 26', 'Right motor', 'ctl', 'ctl', thin, under([655,660],705,910,E.D26)],
+  ['L298N IN3', 'ESP32 GPIO 18', 'Left motor', 'ctl', 'ctl', thin, under([680,660],775,1330,E.D18)],
+  ['L298N IN4', 'ESP32 GPIO 19', 'Left motor', 'ctl', 'ctl', thin, under([705,660],757,1350,E.D19)],
+  ['Right motor M1', 'L298N OUT1', 'Motor power', 'motor', 'motor', thick, [[290,450],[470,450]]],
+  ['Right motor M2', 'L298N OUT2', 'Motor power', 'motor', 'motor', thick, [[290,490],[470,490]]],
+  ['Left motor M1', 'L298N OUT3', 'Motor power', 'motor', 'motor', thick, side([710,235],790,[750,450])],
+  ['Left motor M2', 'L298N OUT4', 'Motor power', 'motor', 'motor', thick, side([710,200],815,[750,490])],
+  ['Right encoder VCC', '3.3V row', 'Encoder power, not 5V', 'enc', 'v33', thin, drop(100,600,'V33'), 1],
+  ['Right encoder GND', 'GND row', 'Encoder ground', 'enc', 'gnd', thin, drop(145,600,'GND'), 1],
+  ['Right encoder A (C1)', 'ESP32 GPIO 32', 'Right wheel position', 'enc', 'enc', thin, under([190,600],815,865,E.D32)],
+  ['Right encoder B (C2)', 'ESP32 GPIO 33', 'Right wheel position', 'enc', 'enc', thin, under([235,600],795,845,E.D33)],
+  ['Left encoder VCC', '3.3V row', 'Encoder power, not 5V', 'enc', 'v33', thin, toRail([470,130],400,'V33'), 1],
+  ['Left encoder GND', 'GND row', 'Encoder ground', 'enc', 'gnd', thin, toRail([470,170],425,'GND'), 1],
+  ['Left encoder A (C1)', 'ESP32 GPIO 27', 'Left wheel position', 'enc', 'enc', thin, side([710,115],935,E.D27)],
+  ['Left encoder B (C2)', 'ESP32 GPIO 13', 'Left wheel position', 'enc', 'enc', thin, side([710,85],955,E.D13)],
+  ['Gyro SDA', 'ESP32 GPIO 21', 'Gyro data', 'gyro', 'gyro', thin, [G.SDA,[G.SDA[0],E.D21[1]],E.D21]],
+  ['Gyro SCL', 'ESP32 GPIO 22', 'Gyro clock', 'gyro', 'gyro', thin, [G.SCL,[G.SCL[0],E.D22[1]],E.D22]],
+  ['Gyro VCC', '5V row', 'Gyro power', 'gyro', 'v5', thin, [G.VCC,[G.VCC[0],462],[1585,462],[1585,RAIL.V5]], 1],
+  ['Gyro GND', 'GND row', 'Gyro ground', 'gyro', 'gnd', thin, [G.GND,[G.GND[0],440],[1610,440],[1610,RAIL.GND]], 1],
+  ['ESP32 5V / VIN', '5V row', 'Powers the ESP32', 'power', 'v5', thin, toRail(E.VIN,1015,'V5'), 1],
+  ['L298N 5V', '5V row', 'Unplug before using USB', 'power', 'v5', thin, drop(570,660,'V5'), 1],
+  ['Battery -', 'L298N GND', 'Battery return', 'power', 'gnd', thick, [[290,170],[330,170],[330,735],[535,735],[535,660]]],
+  ['Battery + through 3A fuse', 'L298N 12V', 'Connect this one last', 'power', 'v12', thick, [[290,120],[360,120],[360,690],[500,690],[500,660]]],
+].map((a, i) => ({ id:i, from:a[0], to:a[1], why:a[2], group:a[3], color:C[a[4]], gauge:a[5], pts:a[6], rail:a[7] }));
+
+/* ---------- parts not in Wokwi: drawn here ---------- */
+const P = d3.select('#parts');
+const box = (x,y,w,h,fill,stroke='#00000055',r=8) => P.append('rect').attr('x',x).attr('y',y).attr('width',w).attr('height',h).attr('rx',r).attr('fill',fill).attr('stroke',stroke);
+const txt = (x,y,s,c='p',anchor='middle') => P.append('text').attr('x',x).attr('y',y).attr('class',c).attr('text-anchor',anchor).text(s);
+
+// battery
+box(50,70,240,150,'#2c3136');
+for (let i=0;i<4;i++) for (let j=0;j<2;j++) { box(62+j*94,82+i*32,86,25,'#4f7f56','#0005',5); box(148+j*94-8,88+i*32,6,13,'#c9ced1','none',1); }
+txt(50,56,'8 x AA battery, 12V','t','start'); txt(262,126,'+','t w'); txt(262,176,'-','t w');
+// L298N
+box(470,380,280,280,'#b3261e'); box(540,395,140,105,'#17191b','#000',4);
+for (let i=0;i<7;i++) box(549+i*19,400,8,95,'#34393d','none',2);
+for (const x of [570,650]) P.append('circle').attr('cx',x).attr('cy',535).attr('r',17).attr('fill','#c8ced2').attr('stroke','#222').attr('stroke-width',4);
+box(470,432,32,76,'#2465b8','#123',3); box(718,432,32,76,'#2465b8','#123',3); box(484,622,102,38,'#2465b8','#123',3);
+txt(508,455,'OUT1','p w','start'); txt(508,495,'OUT2','p w','start'); txt(712,455,'OUT3','p w','end'); txt(712,495,'OUT4','p w','end');
+for (const [x,s] of [[500,'12V'],[535,'GND'],[570,'5V']]) txt(x,614,s,'p w');
+box(594,626,20,30,'#17191b','#fff',3); box(720,626,20,30,'#17191b','#fff',3); box(524,570,24,16,'#17191b','#fff',3);
+txt(604,614,'ENA','p w'); txt(730,614,'ENB','p w'); txt(556,583,'jumpers stay on','p w','start');
+[630,655,680,705].forEach((x,i) => { box(x-7,640,14,20,'#17191b','#777',1); txt(x,632,'IN'+(i+1),'p w').style('font-size','11px'); });
+txt(610,370,'L298N motor driver','t');
+// motors
+const motor = (x,y,w,h,name) => { box(x,y,w,h,'#dfe3e6','#8c959c'); box(x+62,y+45,w-130,h-90,'#aeb6bc','#7b848b',20); P.append('circle').attr('cx',x+w/2).attr('cy',y+h/2).attr('r',15).attr('fill','#f7f8f9').attr('stroke','#555').attr('stroke-width',3); };
+motor(50,420,240,180); txt(50,408,'Right motor','t','start');
+txt(282,455,'M1','p','end'); txt(282,495,'M2','p','end');
+for (const [x,s] of [[100,'VCC'],[145,'GND'],[190,'A'],[235,'B']]) txt(x,590,s);
+motor(470,60,240,200); txt(470,46,'Left motor','t','start');
+txt(478,135,'VCC','p','start'); txt(478,175,'GND','p','start');
+for (const [y,s] of [[85,'B'],[115,'A'],[200,'M2'],[235,'M1']]) txt(702,y+5,s,'p','end');
+// breadboard rows
+box(70,836,1560,128,'#f3efe4','#c9c1aa',10);
+for (const [k,c,s] of [['GND',C.gnd,'GND row'],['V33',C.v33,'3.3V row'],['V5',C.v5,'5V row']]) {
+  P.append('line').attr('x1',90).attr('x2',1615).attr('y1',RAIL[k]).attr('y2',RAIL[k]).attr('stroke',c).attr('stroke-width',7).attr('stroke-linecap','round');
+  txt(730,RAIL[k]-8,s,'p');
+}
+txt(70,988,'Breadboard: one row for each shared connection','s','start');
+txt(1168,238,'ESP32','t'); txt(1168,754,'USB','s'); txt(1482,628,'MPU-6050 gyro','t');
+
+/* ---------- wires ---------- */
+const S = d3.select('#wires'), line = d3.line();
+const g = S.selectAll('g.wire').data(W).join('g').attr('class','wire');
+g.append('path').attr('d',d=>line(d.pts)).attr('fill','none').attr('stroke','#fff').attr('stroke-width',8).attr('stroke-linejoin','round');
+g.append('path').attr('class','core').attr('d',d=>line(d.pts)).attr('fill','none').attr('stroke',d=>d.color).attr('stroke-width',d=>d.gauge===thick?5.5:3.5).attr('stroke-linejoin','round');
+g.append('path').attr('class','hit').attr('d',d=>line(d.pts)).attr('fill','none').attr('stroke','transparent').attr('stroke-width',13)
+  .on('mouseenter',(e,d)=>show(d.id)).on('mouseleave',()=>show(null)).on('click',(e,d)=>{ pinned = pinned===d.id ? null : d.id; show(null); });
+g.append('circle').attr('cx',d=>d.pts[0][0]).attr('cy',d=>d.pts[0][1]).attr('r',5).attr('fill',d=>d.color).attr('stroke','#fff').attr('stroke-width',1.5);
+g.append('circle').attr('cx',d=>d.pts.at(-1)[0]).attr('cy',d=>d.pts.at(-1)[1]).attr('r',d=>d.rail?8:5).attr('fill',d=>d.color).attr('stroke','#fff').attr('stroke-width',1.5);
+const fuse = g.filter(d=>d.from.includes('fuse'));
+fuse.append('rect').attr('x',342).attr('y',285).attr('width',36).attr('height',64).attr('rx',6).attr('fill','#fff').attr('stroke',C.v12).attr('stroke-width',3);
+fuse.append('text').attr('x',360).attr('y',322).attr('text-anchor','middle').attr('class','p').text('3A');
+
+/* ---------- controls ---------- */
+let group = 'all', pinned = null;
+const readout = d3.select('#readout');
+function show(id) {
+  const one = id ?? pinned;
+  g.classed('off', d => one != null ? d.id !== one : group !== 'all' && d.group !== group);
+  rows.classed('on', d => d.id === one);
+  const d = W[one];
+  readout.text(d ? `${d.from} → ${d.to}: ${d.why}` : group === 'all' ? 'Showing all wires' : `Showing: ${GROUPS[group]}`);
+}
+const btn = d3.select('.filters').selectAll('button').data(Object.entries(GROUPS)).join('button').attr('type','button').attr('aria-pressed',d=>d[0]==='all').text(d=>d[1])
+  .on('click',(e,d)=>{ group=d[0]; pinned=null; btn.attr('aria-pressed',b=>b[0]===group); show(null); });
+
+let done = {};
+try { done = JSON.parse(localStorage.getItem('cart-wiring')) || {}; } catch {}
+const save = () => { try { localStorage.setItem('cart-wiring', JSON.stringify(done)); } catch {} };
+const rows = d3.select('tbody').selectAll('tr').data(W).join('tr').attr('tabindex',0).classed('done',d=>done[d.from])
+  .on('mouseenter',(e,d)=>show(d.id)).on('mouseleave',()=>show(null)).on('focus',(e,d)=>show(d.id)).on('blur',()=>show(null));
+rows.append('td').append('input').attr('type','checkbox').attr('aria-label',d=>`${d.from} to ${d.to} done`).property('checked',d=>!!done[d.from])
+  .on('change',function(e,d){ done[d.from]=this.checked; d3.select(this.closest('tr')).classed('done',this.checked); save(); });
+rows.append('td').each(function(d){ d3.select(this).append('span').attr('class','sw').style('background',d.color); d3.select(this).append('span').text(d.from); });
+rows.append('td').text(d=>d.to); rows.append('td').text(d=>d.why); rows.append('td').text(d=>d.gauge);
+d3.select('#reset').on('click',()=>{ done={}; save(); rows.classed('done',false).select('input').property('checked',false); });
+
+function fit() {
+  const w = Math.max(1000, document.getElementById('scroll').clientWidth), k = w/1660;
+  d3.select('#stage').style('transform',`scale(${k})`);
+  d3.select('#sizer').style('width',w+'px').style('height',1000*k+'px');
+}
+new ResizeObserver(fit).observe(document.getElementById('scroll')); fit(); show(null);
+</script>
+</body>
+</html>
